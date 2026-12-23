@@ -372,6 +372,7 @@ body.v15-locked > *:not(#v15PinOverlay){visibility:hidden!important}
 <div id="v15PinOverlay" class="v15-pin-overlay" role="dialog" aria-modal="true" aria-label="قفل الحماية بالرقم السري">
  <div class="v15-pin-card">
   <div class="v15-pin-logo">🔒</div>
+  <div id="v15PinCloudBadge" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:16px;font-size:11px;font-weight:800;background:#eaf6fb;color:#145070;margin-bottom:8px" hidden>☁ متصل بالمزامنة السحابية</div>
   <h2 id="v15PinTitle">الموزّع الذكي — جامعة رشيد</h2>
   <p id="v15PinSubtitle">أدخل الرقم السري (PIN) لفتح جداول المراقبة والسجل الشهري.</p>
   <div class="v15-pin-dots" id="v15PinDots"></div>
@@ -4840,16 +4841,28 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   }catch(_){}
   refreshCloudStatusIndicator();
   const creds=loadCloudCreds();
+  const pinBadge=$('v15PinCloudBadge');
   if(navigator.onLine&&creds.provider!=='none'&&(v15HadMagicLink||creds.autoSync)){
+   if(pinBadge){pinBadge.hidden=false;pinBadge.textContent='☁ جارٍ الاتصال بالسحابة…'}
    if(creds.provider==='sheets'&&!flow.security?.pinHash){
-    const st=await checkSheetsCloudStatus(creds).catch(()=>null);
-    if(st&&st.ok&&st.hasPin){
-     v15RemotePinOnlyMode=true;
-     if(!v15MagicPairedMsg)v15MagicPairedMsg='☁ المزامنة السحابية مفعّلة تلقائيًا — أدخل الرقم السري (PIN) فقط للدخول.';
-     if(!v15IsUnlocked)showPinLockScreen(false);
+    const st=await checkSheetsCloudStatus(creds).catch(err=>{
+     if(pinBadge){pinBadge.style.background='#fff0f0';pinBadge.style.color='#a72834';pinBadge.textContent='⚠ تعذر الاتصال بـ Google Sheets'}
+     return null;
+    });
+    if(st&&st.ok){
+     if(pinBadge){pinBadge.style.background='#e7f8f1';pinBadge.style.color='#0f684c';pinBadge.textContent=st.hasPin?'☁ متصل بـ Google Sheets تلقائيًا ✓ — أدخل الـ PIN':'☁ متصل بـ Google Sheets تلقائيًا ✓ — جاهز لأول PIN'}
+     if(st.hasPin){
+      v15RemotePinOnlyMode=true;
+      if(!v15MagicPairedMsg)v15MagicPairedMsg='☁ المزامنة السحابية مفعّلة تلقائيًا — أدخل الرقم السري (PIN) فقط للدخول.';
+      if(!v15IsUnlocked)showPinLockScreen(false);
+     }
     }
    }else{
     const pulled=await v15CloudPull(true);
+    if(pinBadge){
+     if(pulled){pinBadge.style.background='#e7f8f1';pinBadge.style.color='#0f684c';pinBadge.textContent='☁ متصل بالمزامنة السحابية ✓'}
+     else{pinBadge.style.background='#fff8e6';pinBadge.style.color='#936107';pinBadge.textContent='☁ وضع أوفلاين / محلي'}
+    }
     if(pulled&&!v15IsUnlocked)showPinLockScreen(false);
    }
   }
