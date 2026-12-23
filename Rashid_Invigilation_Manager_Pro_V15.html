@@ -4261,8 +4261,9 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    v15IsUnlocked=true;
    document.body.classList.remove('v15-locked');
    $('v15PinOverlay').hidden=true;
-   putStore();
-   toast('✓ تم تفعيل الحماية بالرقم السري المشفّر (SHA-256)');
+   putStore(true);
+   if(navigator.onLine&&loadCloudCreds().provider!=='none')v15CloudPush(true);
+   toast('✓ تم تفعيل الحماية بالرقم السري المشفّر (SHA-256) والمزامنة السحابية');
    return;
   }
   if(hashed!==flow.security.pinHash){
@@ -4341,7 +4342,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
 
  // --- 7.5 Offline-First Cloud Sync Engine (GitHub Private Gist + Google Sheets Apps Script + Magic Link) ---
  // ضع رابط Web App URL الخاص بـ Google Apps Script هنا لتفعيل المزامنة التلقائية المدمجة فور إدخال الـ PIN بدون أي إعدادات:
- const DEFAULT_SHEET_SYNC_URL='';
+ const DEFAULT_SHEET_SYNC_URL='https://script.google.com/macros/s/AKfycbyu3Vel86DvC5-cQ-10e4Iwk1xtcESK0zNH0xDHQsNDJoWCG8wA4dTOKRpir-qSkLu7WQ/exec';
  const V15_DEFAULT_PAGES_URL='https://rumedia2026-del.github.io/rashid-invigilation-pro/';
  const V15_CLOUD_CREDS_KEY='rashid_cloud_creds_v15';
  const V15_GIST_FILE='rashid_cloud_state.json';
