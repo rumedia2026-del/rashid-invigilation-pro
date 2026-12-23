@@ -4375,8 +4375,8 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
      lastSyncAt:Number(raw.lastSyncAt)||0
     };
    }
-   if(raw&&raw.provider==='none'&&raw.explicitOffline){
-    return {provider:'none',gistId:'',gistToken:'',sheetsUrl:'',sheetsSecret:'',autoSync:true,lastSyncAt:0,explicitOffline:true};
+   if(raw&&raw.provider==='none'&&raw.explicitOffline&&raw.disabledDefaultUrl===DEFAULT_SHEET_SYNC_URL){
+    return {provider:'none',gistId:'',gistToken:'',sheetsUrl:'',sheetsSecret:'',autoSync:true,lastSyncAt:0,explicitOffline:true,disabledDefaultUrl:DEFAULT_SHEET_SYNC_URL};
    }
   }catch(_){}
   if(DEFAULT_SHEET_SYNC_URL&&DEFAULT_SHEET_SYNC_URL.trim()){
@@ -4759,6 +4759,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
     sheetsSecret:($('v15SheetsSecret')?.value||'').trim(),
     autoSync:!!$('v15CloudAutoSync')?.checked,
     explicitOffline:prov==='none',
+    disabledDefaultUrl:prov==='none'?DEFAULT_SHEET_SYNC_URL:'',
     lastSyncAt:loadCloudCreds().lastSyncAt
    };
    if(prov==='gist'&&(!creds.gistId||!creds.gistToken)){toast('⚠ أدخل Gist ID و GitHub Token أولًا');return}
@@ -4821,7 +4822,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
  const v15HadMagicLink=v15ConsumeMagicLinkHash();
  (async function v15BootstrapDualStorage(){
   try{
-   const idbFlow=await v15IdbGet('flow_v2');
+   const idbFlow=await Promise.race([v15IdbGet('flow_v2'),new Promise(r=>setTimeout(()=>r(null),1500))]);
    if(idbFlow&&idbFlow.schema===2){
     const localMonths=Object.values(flow.monthlyLedger?.months||{}).reduce((s,m)=>s+(m.entries?.length||0),0);
     const idbMonths=Object.values(idbFlow.monthlyLedger?.months||{}).reduce((s,m)=>s+(m.entries?.length||0),0);
