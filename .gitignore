@@ -1,0 +1,14 @@
+# Ignore local user backups, exam data, and older local archive files
+*.json
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.zip
+Rashid_Invigilation_Manager_AI_4.html
+Rashid_Invigilation_Manager_Pro_V5.html
+.DS_Store
+Thumbs.db
