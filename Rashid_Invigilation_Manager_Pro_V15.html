@@ -3964,7 +3964,13 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
     if(rTime>lTime)pMap.set(id,{...copySafe(rp),id,data:cleanData});
    }
   });
-  merged.projects=[...pMap.values()].slice(0,MAX_PROJECTS);
+  const localOnlyDemo=(merged.projects||[]).length===1&&(merged.projects[0].data||[]).every(isUntouchedDemoCourse);
+  if(localOnlyDemo&&remoteF.projects?.length){
+   merged.projects=[...pMap.values()].filter(p=>p.id!==merged.projects[0].id).slice(0,MAX_PROJECTS);
+   if(remoteF.activeId&&merged.projects.some(p=>p.id===String(remoteF.activeId)))merged.activeId=String(remoteF.activeId);
+  }else{
+   merged.projects=[...pMap.values()].slice(0,MAX_PROJECTS);
+  }
   if(!merged.projects.some(p=>p.id===merged.activeId))merged.activeId=merged.projects[0]?.id||merged.activeId;
 
   // 4. Merge Monthly Cumulative Ledger (union of all months & entries, respecting deletion tombstones!)
@@ -4137,7 +4143,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
 
  // --- 7.4 SHA-256 PIN Lock Screen Engine (No Plaintext PINs, Print-Bypass Protected) ---
  const V15_REMEMBER_KEY='rashid_pin_remember_v15';
- let v15IsUnlocked=false,v15LastActivity=Date.now();
+ let v15IsUnlocked=false,v15LastActivity=Date.now(),v15RemotePinOnlyMode=false,v15MagicPairedMsg='';
  function v15Sha256Fallback(str){
   // Pure-JS RFC-6234 SHA-256 fallback ONLY when browser disables crypto.subtle (e.g. non-HTTPS LAN IP)
   const utf8=unescape(encodeURIComponent(str));
@@ -4184,8 +4190,8 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
  }
  function showPinLockScreen(forceManual=false){
   ensurePro15State();
-  const hasPin=!!(flow.security&&flow.security.pinHash);
-  if(hasPin&&!forceManual&&isPinRememberedValid()){
+  const hasPin=!!(flow.security&&flow.security.pinHash)||v15RemotePinOnlyMode;
+  if(hasPin&&!v15RemotePinOnlyMode&&!forceManual&&isPinRememberedValid()){
    v15IsUnlocked=true;
    document.body.classList.remove('v15-locked');
    if($('v15PinOverlay'))$('v15PinOverlay').hidden=true;
@@ -4195,7 +4201,13 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   document.body.classList.add('v15-locked');
   const ov=$('v15PinOverlay');if(!ov)return;
   ov.hidden=false;
-  $('v15PinErr').textContent='';
+  if(v15MagicPairedMsg){
+   $('v15PinErr').style.color='#0f684c';
+   $('v15PinErr').textContent=v15MagicPairedMsg;
+  }else{
+   $('v15PinErr').style.color='#b72633';
+   $('v15PinErr').textContent='';
+  }
   $('v15PinInput').value='';
   if($('v15PinConfirm'))$('v15PinConfirm').value='';
   if(hasPin){
@@ -4216,13 +4228,35 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   ensurePro15State();
   const pin=($('v15PinInput')?.value||'').replace(/\D/g,'');
   const errEl=$('v15PinErr');
+  errEl.style.color='#b72633';
   if(!/^\d{4,8}$/.test(pin)){errEl.textContent='⚠ يجب أن يتكون الرقم السري من 4 إلى 8 أرقام فقط.';return}
-  const hasPin=!!(flow.security&&flow.security.pinHash);
-  if(!hasPin){
+  const hasLocalPin=!!(flow.security&&flow.security.pinHash);
+  const hashed=await v15HashPin(pin);
+  // Zero-config Cloud PIN authentication (when Google Sheets DEFAULT_SHEET_SYNC_URL already has a cloud PIN)
+  if(!hasLocalPin&&v15RemotePinOnlyMode){
+   errEl.style.color='#0f684c';
+   errEl.textContent='☁ جارٍ التحقق من الرقم السري وسحب البيانات…';
+   const pullRes=await v15CloudPull(true,hashed);
+   if(!pullRes||!flow.security?.pinHash||flow.security.pinHash!==hashed){
+    errEl.style.color='#b72633';
+    errEl.textContent='✕ الرقم السري غير صحيح — حاول مرة أخرى.';
+    $('v15PinInput').value='';renderPinDots();$('v15PinInput').focus();
+    return;
+   }
+   v15RemotePinOnlyMode=false;v15MagicPairedMsg='';
+   if($('v15PinRemember7d')?.checked)savePinRemember7d();else clearPinRemember();
+   v15IsUnlocked=true;v15LastActivity=Date.now();
+   document.body.classList.remove('v15-locked');
+   $('v15PinOverlay').hidden=true;
+   toast('🔓 تم التحقق والمزامنة السحابية بنجاح!');
+   return;
+  }
+  if(!hasLocalPin){
    const conf=($('v15PinConfirm')?.value||'').replace(/\D/g,'');
    if(pin!==conf){errEl.textContent='⚠ الرقم السري وتأكيده غير متطابقين.';$('v15PinConfirm')?.focus();return}
-   flow.security.pinHash=await v15HashPin(pin);
+   flow.security.pinHash=hashed;
    flow.security.pinUpdatedAt=Date.now();
+   v15MagicPairedMsg='';
    if($('v15PinRemember7d')?.checked)savePinRemember7d();else clearPinRemember();
    v15IsUnlocked=true;
    document.body.classList.remove('v15-locked');
@@ -4231,17 +4265,18 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    toast('✓ تم تفعيل الحماية بالرقم السري المشفّر (SHA-256)');
    return;
   }
-  const hashed=await v15HashPin(pin);
   if(hashed!==flow.security.pinHash){
    errEl.textContent='✕ الرقم السري غير صحيح — حاول مرة أخرى.';
    $('v15PinInput').value='';renderPinDots();$('v15PinInput').focus();
    return;
   }
+  v15MagicPairedMsg='';
   if($('v15PinRemember7d')?.checked)savePinRemember7d();else clearPinRemember();
   v15IsUnlocked=true;v15LastActivity=Date.now();
   document.body.classList.remove('v15-locked');
   $('v15PinOverlay').hidden=true;
   toast('🔓 تم فتح التطبيق بنجاح');
+  if(navigator.onLine&&loadCloudCreds().provider!=='none'&&loadCloudCreds().autoSync)v15CloudPull(true);
  }
  // Wire PIN overlay controls (mouse, touch & keyboard)
  if($('v15PinInput')){
@@ -4304,23 +4339,35 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   },true);
  });
 
- // --- 7.5 Offline-First Cloud Sync Engine (GitHub Private Gist + Google Sheets Apps Script) ---
+ // --- 7.5 Offline-First Cloud Sync Engine (GitHub Private Gist + Google Sheets Apps Script + Magic Link) ---
+ // ضع رابط Web App URL الخاص بـ Google Apps Script هنا لتفعيل المزامنة التلقائية المدمجة فور إدخال الـ PIN بدون أي إعدادات:
+ const DEFAULT_SHEET_SYNC_URL='';
+ const V15_DEFAULT_PAGES_URL='https://rumedia2026-del.github.io/rashid-invigilation-pro/';
  const V15_CLOUD_CREDS_KEY='rashid_cloud_creds_v15';
  const V15_GIST_FILE='rashid_cloud_state.json';
  let v15CloudTimer=null,v15CloudBusy=false;
  function loadCloudCreds(){
   try{
-   const raw=JSON.parse(localStorage.getItem(V15_CLOUD_CREDS_KEY)||'{}');
-   return {
-    provider:raw.provider||'none',
-    gistId:String(raw.gistId||'').trim(),
-    gistToken:String(raw.gistToken||'').trim(),
-    sheetsUrl:String(raw.sheetsUrl||'').trim(),
-    sheetsSecret:String(raw.sheetsSecret||'').trim(),
-    autoSync:raw.autoSync!==false,
-    lastSyncAt:Number(raw.lastSyncAt)||0
-   };
-  }catch(_){return {provider:'none',gistId:'',gistToken:'',sheetsUrl:'',sheetsSecret:'',autoSync:true,lastSyncAt:0}}
+   const raw=JSON.parse(localStorage.getItem(V15_CLOUD_CREDS_KEY)||'null');
+   if(raw&&raw.provider&&raw.provider!=='none'){
+    return {
+     provider:raw.provider,
+     gistId:String(raw.gistId||'').trim(),
+     gistToken:String(raw.gistToken||'').trim(),
+     sheetsUrl:String(raw.sheetsUrl||'').trim(),
+     sheetsSecret:String(raw.sheetsSecret||'').trim(),
+     autoSync:raw.autoSync!==false,
+     lastSyncAt:Number(raw.lastSyncAt)||0
+    };
+   }
+   if(raw&&raw.provider==='none'&&raw.explicitOffline){
+    return {provider:'none',gistId:'',gistToken:'',sheetsUrl:'',sheetsSecret:'',autoSync:true,lastSyncAt:0,explicitOffline:true};
+   }
+  }catch(_){}
+  if(DEFAULT_SHEET_SYNC_URL&&DEFAULT_SHEET_SYNC_URL.trim()){
+   return {provider:'sheets',gistId:'',gistToken:'',sheetsUrl:DEFAULT_SHEET_SYNC_URL.trim(),sheetsSecret:'',autoSync:true,lastSyncAt:0,isBuiltinDefault:true};
+  }
+  return {provider:'none',gistId:'',gistToken:'',sheetsUrl:'',sheetsSecret:'',autoSync:true,lastSyncAt:0};
  }
  function saveCloudCreds(c){try{localStorage.setItem(V15_CLOUD_CREDS_KEY,JSON.stringify(c))}catch(_){}}
  function setCloudStatusPill(state,label){
@@ -4346,7 +4393,15 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   if(p)p.data=copySafe(data);
   return {...copySafe(flow),proVersion:'15.0',syncedAt:new Date().toISOString()};
  }
- async function fetchRemoteCloudState(creds){
+ async function checkSheetsCloudStatus(creds){
+  if(!creds||creds.provider!=='sheets'||!creds.sheetsUrl)return null;
+  const sep=creds.sheetsUrl.includes('?')?'&':'?';
+  const url=`${creds.sheetsUrl}${sep}action=status&secret=${encodeURIComponent(creds.sheetsSecret||'')}`;
+  const resp=await fetch(url);
+  if(!resp.ok)return null;
+  return await resp.json();
+ }
+ async function fetchRemoteCloudState(creds,pinHashOverride=''){
   if(creds.provider==='gist'){
    const resp=await fetch(`https://api.github.com/gists/${encodeURIComponent(creds.gistId)}`,{
     headers:{'Authorization':'Bearer '+creds.gistToken,'Accept':'application/vnd.github+json'}
@@ -4358,17 +4413,22 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    try{return JSON.parse(fileObj.content)}catch(_){return null}
   }
   if(creds.provider==='sheets'){
+   const activeHash=pinHashOverride||flow.security?.pinHash||'';
    const sep=creds.sheetsUrl.includes('?')?'&':'?';
-   const url=`${creds.sheetsUrl}${sep}action=pull&secret=${encodeURIComponent(creds.sheetsSecret||'')}`;
+   const url=`${creds.sheetsUrl}${sep}action=pull&secret=${encodeURIComponent(creds.sheetsSecret||'')}&pinHash=${encodeURIComponent(activeHash)}`;
    const resp=await fetch(url);
    if(!resp.ok)throw Error(`خطأ Google Sheets (${resp.status})`);
    const j=await resp.json();
-   if(!j.ok)throw Error(j.error||'فشل سحب البيانات من Google Sheets');
+   if(!j.ok){
+    const err=new Error(j.error||'فشل سحب البيانات من Google Sheets');
+    err.code=j.code||'';
+    throw err;
+   }
    return j.state||null;
   }
   return null;
  }
- async function pushRemoteCloudState(creds,payload){
+ async function pushRemoteCloudState(creds,payload,prevPinHash=''){
   if(creds.provider==='gist'){
    const resp=await fetch(`https://api.github.com/gists/${encodeURIComponent(creds.gistId)}`,{
     method:'PATCH',
@@ -4383,7 +4443,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    const resp=await fetch(creds.sheetsUrl,{
     method:'POST',
     headers:{'Content-Type':'text/plain;charset=utf-8'},
-    body:JSON.stringify({action:'push',secret:creds.sheetsSecret||'',state:payload,activeMonth:getActiveLedgerMonth(),monthlyReportRows:reportRows})
+    body:JSON.stringify({action:'push',secret:creds.sheetsSecret||'',pinHash:flow.security?.pinHash||'',prevPinHash:prevPinHash||'',state:payload,activeMonth:getActiveLedgerMonth(),monthlyReportRows:reportRows})
    });
    if(!resp.ok)throw Error(`تعذر الرفع إلى Google Sheets (${resp.status})`);
    const j=await resp.json();
@@ -4392,14 +4452,14 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   }
   return false;
  }
- async function v15CloudPull(silent=false){
+ async function v15CloudPull(silent=false,pinHashOverride=''){
   const creds=loadCloudCreds();
   if(creds.provider==='none')return false;
   if(!navigator.onLine){refreshCloudStatusIndicator();if(!silent)toast('أنت حاليًا أوفلاين');return false}
   if(v15CloudBusy)return false;
   v15CloudBusy=true;setCloudStatusPill('syncing','☁ جارٍ السحب…');
   try{
-   const remote=await fetchRemoteCloudState(creds);
+   const remote=await fetchRemoteCloudState(creds,pinHashOverride);
    if(remote&&remote.schema===2){
     flow=smartMergeFlowStates(flow,remote);
     ensureProV5State();
@@ -4415,7 +4475,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    return false;
   }finally{v15CloudBusy=false}
  }
- async function v15CloudPush(silent=false){
+ async function v15CloudPush(silent=false,prevPinHash=''){
   const creds=loadCloudCreds();
   if(creds.provider==='none')return false;
   if(creds.provider==='gist'&&(!creds.gistId||!creds.gistToken))return false;
@@ -4425,7 +4485,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   v15CloudBusy=true;setCloudStatusPill('syncing','☁ جارٍ الرفع…');
   try{
    // Smart Merge with remote FIRST so two devices NEVER overwrite each other's days!
-   const remote=await fetchRemoteCloudState(creds).catch(()=>null);
+   const remote=await fetchRemoteCloudState(creds,prevPinHash||flow.security?.pinHash||'').catch(()=>null);
    if(remote&&remote.schema===2){
     flow=smartMergeFlowStates(flow,remote);
     ensureProV5State();
@@ -4433,7 +4493,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
     putStore(true);
    }
    const payload=buildCloudPayload();
-   await pushRemoteCloudState(creds,payload);
+   await pushRemoteCloudState(creds,payload,prevPinHash);
    creds.lastSyncAt=Date.now();saveCloudCreds(creds);refreshCloudStatusIndicator();
    if(!silent)toast('☁ تمت المزامنة السحابية وحفظ أحدث سجل شهري بنجاح!');
    return true;
@@ -4449,20 +4509,47 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   clearTimeout(v15CloudTimer);
   v15CloudTimer=setTimeout(()=>v15CloudPush(true),2800);
  }
+ function encodeSyncConfigB64(obj){
+  return btoa(unescape(encodeURIComponent(JSON.stringify(obj)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ }
+ function decodeSyncConfigB64(b64){
+  let s=String(b64||'').trim().replace(/-/g,'+').replace(/_/g,'/');
+  while(s.length%4)s+='=';
+  return JSON.parse(decodeURIComponent(escape(atob(s))));
+ }
  function generatePairingCode(){
   const c=loadCloudCreds();
-  if(c.provider==='none')throw Error('اختر وسيلة مزامنة واحفظ الإعدادات أولًا قبل توليد كود الربط.');
-  const json=JSON.stringify({provider:c.provider,gistId:c.gistId,gistToken:c.gistToken,sheetsUrl:c.sheetsUrl,sheetsSecret:c.sheetsSecret,autoSync:c.autoSync});
-  return 'RASHID-SYNC-V15:'+btoa(unescape(encodeURIComponent(json)));
+  if(c.provider==='none')throw Error('اختر وسيلة مزامنة واحفظ الإعدادات أولًا قبل توليد الرابط السحري.');
+  const encoded=encodeSyncConfigB64({provider:c.provider,gistId:c.gistId,gistToken:c.gistToken,sheetsUrl:c.sheetsUrl,sheetsSecret:c.sheetsSecret,autoSync:c.autoSync});
+  const base=(window.location.protocol==='http:'||window.location.protocol==='https:')
+   ? (window.location.origin+window.location.pathname)
+   : V15_DEFAULT_PAGES_URL;
+  return `${base}#autosync=${encoded}`;
  }
- function applyPairingCode(code){
-  const raw=String(code||'').trim();
-  if(!raw.startsWith('RASHID-SYNC-V15:'))throw Error('كود الربط غير صالح — تأكد من نسخه كاملًا.');
-  const obj=JSON.parse(decodeURIComponent(escape(atob(raw.slice('RASHID-SYNC-V15:'.length)))));
-  if(!obj||!['gist','sheets'].includes(obj.provider))throw Error('إعدادات الربط داخل الكود غير مكتملة.');
+ function applyPairingCode(input){
+  const raw=String(input||'').trim();
+  let encoded='';
+  const hashMatch=raw.match(/#autosync=([A-Za-z0-9\-_=+/]+)/);
+  if(hashMatch)encoded=hashMatch[1];
+  else if(raw.startsWith('RASHID-SYNC-V15:'))encoded=raw.slice('RASHID-SYNC-V15:'.length);
+  else throw Error('الرابط السحري أو كود الربط غير صالح — تأكد من نسخه كاملًا.');
+  const obj=decodeSyncConfigB64(encoded);
+  if(!obj||!['gist','sheets'].includes(obj.provider))throw Error('إعدادات الربط غير مكتملة.');
   saveCloudCreds({provider:obj.provider,gistId:obj.gistId||'',gistToken:obj.gistToken||'',sheetsUrl:obj.sheetsUrl||'',sheetsSecret:obj.sheetsSecret||'',autoSync:obj.autoSync!==false,lastSyncAt:0});
   refreshCloudStatusIndicator();
-  return true;
+  return obj;
+ }
+ function v15ConsumeMagicLinkHash(){
+  try{
+   const h=window.location.hash||'';
+   const m=h.match(/^#autosync=([A-Za-z0-9\-_=+/]+)/);
+   if(!m)return false;
+   applyPairingCode('#autosync='+m[1]);
+   // فورًا امسح الـ hash من شريط العنوان للأمان بدون إعادة تحميل
+   try{window.history.replaceState(null,'',window.location.pathname+window.location.search)}catch(_){window.location.hash=''}
+   v15MagicPairedMsg='☁ تم تفعيل المزامنة السحابية تلقائيًا — أدخل الرقم السري (PIN) فقط للدخول.';
+   return true;
+  }catch(_){return false}
  }
 
  let v15CloudModalTab='sync';
@@ -4499,13 +4586,14 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
      <button type="button" class="btn muted" id="v15CloudPullNow">⬇ سحب أحدث بيانات الآن</button>
     </div>
     <div style="margin-top:10px;padding:9px;background:#f4f9fc;border:1px solid #d5e5f0;border-radius:10px">
-     <strong style="font-size:12px;color:#144664">📱 ربط الموبايل أو جهاز آخر في ثوانٍ:</strong>
+     <strong style="font-size:12px;color:#144664">🪄 ربط الموبايل أو جهاز آخر بدون أي إعدادات (رابط سحري مباشر):</strong>
+     <div class="hint" style="margin:3px 0 6px">يولّد رابطًا مباشرًا — بمجرد ما يفتحه المستخدم الآخر على الموبايل أو الكمبيوتر يحفظ المزامنة تلقائيًا، يمسح الرمز من العنوان للأمان، ويطلب <b>الرقم السري (PIN) فقط</b>!</div>
      <div class="row" style="margin-top:6px;gap:6px">
-      <button type="button" class="btn sm muted" id="v15CloudGenPairing">🔗 توليد ونسخ كود ربط سريع</button>
-      <button type="button" class="btn sm outline" id="v15CloudPastePairing">📋 لصق كود ربط سريع</button>
+      <button type="button" class="btn sm green" id="v15CloudGenPairing">🪄 توليد ونسخ الرابط السحري المباشر</button>
+      <button type="button" class="btn sm outline" id="v15CloudPastePairing">📋 لصق رابط سحري أو كود ربط</button>
      </div>
-     <textarea id="v15PairingOutput" rows="2" dir="ltr" style="margin-top:6px;font-size:11px" placeholder="سيظهر كود الربط السريع هنا أو الصق كودًا من جهازك الآخر ثم اضغط «تطبيق الكود»…" hidden></textarea>
-     <button type="button" class="btn sm green" id="v15PairingApplyBtn" style="margin-top:5px" hidden>✓ تطبيق الكود وسحب البيانات</button>
+     <textarea id="v15PairingOutput" rows="2" dir="ltr" style="margin-top:6px;font-size:11px" placeholder="سيظهر الرابط السحري المباشر هنا (https://.../#autosync=...) أو الصق رابطًا/كودًا ثم اضغط «تطبيق»…" hidden></textarea>
+     <button type="button" class="btn sm green" id="v15PairingApplyBtn" style="margin-top:5px" hidden>✓ تطبيق الربط وسحب البيانات</button>
     </div>`;
    $('v15CloudProvider').onchange=e=>{
     const v=e.target.value;
@@ -4655,6 +4743,7 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
     sheetsUrl:($('v15SheetsUrl')?.value||'').trim(),
     sheetsSecret:($('v15SheetsSecret')?.value||'').trim(),
     autoSync:!!$('v15CloudAutoSync')?.checked,
+    explicitOffline:prov==='none',
     lastSyncAt:loadCloudCreds().lastSyncAt
    };
    if(prov==='gist'&&(!creds.gistId||!creds.gistToken)){toast('⚠ أدخل Gist ID و GitHub Token أولًا');return}
@@ -4667,12 +4756,12 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   if(btn.id==='v15CloudPullNow'){await v15CloudPull(false);return}
   if(btn.id==='v15CloudGenPairing'){
    try{
-    const code=generatePairingCode();
+    const link=generatePairingCode();
     const out=$('v15PairingOutput');
-    if(out){out.hidden=false;out.value=code;out.select()}
+    if(out){out.hidden=false;out.value=link;out.select()}
     if($('v15PairingApplyBtn'))$('v15PairingApplyBtn').hidden=true;
-    await copyText(code);
-    toast('✓ تم توليد ونسخ كود الربط السريع! الصقه على جهازك الآخر.');
+    await copyText(link);
+    toast('🪄 تم توليد ونسخ الرابط السحري المباشر! ابعته على واتساب وسيعمل فور فتحه بالـ PIN فقط.');
    }catch(err){toast('⚠ '+err.message)}
    return;
   }
@@ -4694,23 +4783,27 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    const oldP=($('v15OldPin')?.value||'').replace(/\D/g,'');
    const newP=($('v15NewPin')?.value||'').replace(/\D/g,'');
    const newP2=($('v15NewPin2')?.value||'').replace(/\D/g,'');
+   let prevHash='';
    if(flow.security?.pinHash){
     const oldH=await v15HashPin(oldP);
     if(oldH!==flow.security.pinHash){toast('✕ الرقم السري الحالي غير صحيح');return}
+    prevHash=oldH;
    }
    if(!/^\d{4,8}$/.test(newP)){toast('⚠ الرقم السري الجديد يجب أن يكون من 4 إلى 8 أرقام');return}
    if(newP!==newP2){toast('⚠ تأكيد الرقم السري غير متطابق');return}
    flow.security.pinHash=await v15HashPin(newP);
    flow.security.pinUpdatedAt=Date.now();
-   clearPinRemember();putStore();
+   clearPinRemember();putStore(true);
    $('v15OldPin').value='';$('v15NewPin').value='';$('v15NewPin2').value='';
-   toast('✓ تم تحديث الرقم السري المشفّر بنجاح (سيُزامَن مع السحابة)');
+   if(navigator.onLine&&loadCloudCreds().provider!=='none')await v15CloudPush(true,prevHash);
+   toast('✓ تم تحديث الرقم السري المشفّر بنجاح ومزامنته مع السحابة');
    return;
   }
   if(btn.id==='v15LockFromModalBtn'){clearPinRemember();closeModal();showPinLockScreen(true);return}
  });
 
- // --- 7.6 Async IndexedDB Recovery & Online Auto-Sync Listener ---
+ // --- 7.6 Async IndexedDB Recovery, Magic Link Auto-Connect & Online Auto-Sync Listener ---
+ const v15HadMagicLink=v15ConsumeMagicLinkHash();
  (async function v15BootstrapDualStorage(){
   try{
    const idbFlow=await v15IdbGet('flow_v2');
@@ -4730,8 +4823,19 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
    }
   }catch(_){}
   refreshCloudStatusIndicator();
-  if(navigator.onLine&&loadCloudCreds().provider!=='none'&&loadCloudCreds().autoSync){
-   v15CloudPull(true);
+  const creds=loadCloudCreds();
+  if(navigator.onLine&&creds.provider!=='none'&&(v15HadMagicLink||creds.autoSync)){
+   if(creds.provider==='sheets'&&!flow.security?.pinHash){
+    const st=await checkSheetsCloudStatus(creds).catch(()=>null);
+    if(st&&st.ok&&st.hasPin){
+     v15RemotePinOnlyMode=true;
+     if(!v15MagicPairedMsg)v15MagicPairedMsg='☁ المزامنة السحابية مفعّلة تلقائيًا — أدخل الرقم السري (PIN) فقط للدخول.';
+     if(!v15IsUnlocked)showPinLockScreen(false);
+    }
+   }else{
+    const pulled=await v15CloudPull(true);
+    if(pulled&&!v15IsUnlocked)showPinLockScreen(false);
+   }
   }
  })();
  window.addEventListener('online',()=>{refreshCloudStatusIndicator();if(loadCloudCreds().autoSync)v15CloudPush(true)});

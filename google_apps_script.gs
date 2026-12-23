@@ -1,23 +1,17 @@
 /**
  * الموزّع الذكي لجداول المراقبين — جامعة رشيد (PRO 15.0 Cloud)
- * Google Apps Script — Web App للمزامنة السحابية وتحديث تقرير العدالة الشهري تلقائيًا
+ * Google Apps Script — Web App للمزامنة السحابية مع التحقق من الرقم السري (PIN Hash) وتحديث تقرير العدالة الشهري تلقائيًا
  *
- * خطوات التفعيل السريعة (مرة واحدة فقط):
- * 1. افتح Google Sheets جديدًا على حسابك (drive.google.com -> New -> Google Sheets).
- * 2. من القائمة العلوية اختر: Extensions (الإضافات) -> Apps Script.
- * 3. امسح الكود الموجود والصق هذا الملف بالكامل ثم احفظ (Ctrl+S).
- * 4. (اختياري لزيادة الأمان) غيّر قيمة SYNC_SECRET بالأسفل لكلمة سر خاصة بك، أو اتركها فارغة.
- * 5. اضغط Deploy (نشر) -> New deployment (نشر جديد) -> Type: Web app:
- *    - Execute as: Me (أنا)
- *    - Who has access: Anyone (أي شخص لديه الرابط)
- * 6. انسخ رابط Web App URL والصقه داخل تطبيق جامعة رشيد في نافذة:
- *    «☁ المزامنة السحابية بين الأجهزة -> الربط عبر Google Sheets».
+ * خطوات التفعيل (3 خطوات فقط):
+ * 1. افتح Google Sheets جديدًا ← Extensions (الإضافات) ← Apps Script ← الصق هذا الكود واحفظ.
+ * 2. اضغط Deploy (نشر) ← New deployment ← Web app ← Execute as: Me ← Who has access: Anyone.
+ * 3. انسخ رابط Web App URL (ينتهي بـ /exec) وضعه في متغير DEFAULT_SHEET_SYNC_URL داخل index.html (أو أرسله لدمجه تلقائيًا).
  */
 
-var SYNC_SECRET = ''; // اختياري: ضع كلمة سر هنا وطابقها في إعدادات التطبيق
+var SYNC_SECRET = ''; // اختياري إضافي فوق حماية الـ PIN Hash
 var STATE_SHEET_NAME = '_RashidCloudState';
 var REPORT_SHEET_NAME = 'تقرير العدالة الشهري';
-var CHUNK_SIZE = 45000; // أقل من حد الخلية في Google Sheets (50,000 حرف)
+var CHUNK_SIZE = 45000;
 
 function verifySecret_(secret) {
   if (!SYNC_SECRET) return true;
@@ -52,6 +46,30 @@ function readStoredState_(ss) {
   } catch (err) {
     return null;
   }
+}
+
+function getStoredPinHash_(state) {
+  if (!state || !state.security || !state.security.pinHash) return '';
+  return String(state.security.pinHash).trim().toLowerCase();
+}
+
+function isValidSha256Hex_(h) {
+  return /^[a-f0-9]{64}$/i.test(String(h || '').trim());
+}
+
+function verifyPinHashAccess_(storedState, incomingPinHash, prevPinHash) {
+  var storedHash = getStoredPinHash_(storedState);
+  // أول استخدام قبل تعيين أي PIN في السحابة: يُسمح بالتهيئة الأولى
+  if (!storedHash) return { ok: true, isFirstInit: true };
+  var reqHash = String(incomingPinHash || '').trim().toLowerCase();
+  var prevHash = String(prevPinHash || '').trim().toLowerCase();
+  if (!reqHash && !prevHash) {
+    return { ok: false, code: 'PIN_REQUIRED', error: 'يلزم إدخال الرقم السري (PIN) للوصول إلى البيانات السحابية.' };
+  }
+  if (reqHash === storedHash || (prevHash && prevHash === storedHash)) {
+    return { ok: true, isFirstInit: false };
+  }
+  return { ok: false, code: 'PIN_INVALID', error: 'الرقم السري (PIN) غير صحيح.' };
 }
 
 function writeStoredState_(ss, stateObj) {
@@ -108,14 +126,34 @@ function doGet(e) {
   try {
     var params = (e && e.parameter) || {};
     if (!verifySecret_(params.secret)) {
-      return jsonOut_({ ok: false, error: 'Unauthorized: رمز الحماية غير صحيح' });
+      return jsonOut_({ ok: false, code: 'UNAUTHORIZED', error: 'رمز الحماية غير صحيح' });
     }
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var state = readStoredState_(ss);
+    var storedHash = getStoredPinHash_(state);
+
+    // فحص الحالة بدون كشف أي بيانات خاصة (لمعرفة هل يوجد PIN سحابي مسبقًا أم لا)
+    if (params.action === 'status') {
+      return jsonOut_({
+        ok: true,
+        action: 'status',
+        hasState: !!state,
+        hasPin: !!storedHash,
+        serverTime: new Date().toISOString()
+      });
+    }
+
+    // التحقق الصارم من PIN Hash قبل إرجاع أي بيانات
+    var auth = verifyPinHashAccess_(state, params.pinHash, '');
+    if (!auth.ok) {
+      return jsonOut_({ ok: false, code: auth.code, error: auth.error, hasPin: !!storedHash });
+    }
+
     return jsonOut_({
       ok: true,
       action: 'pull',
       hasState: !!state,
+      hasPin: !!storedHash,
       state: state,
       serverTime: new Date().toISOString()
     });
@@ -129,16 +167,41 @@ function doPost(e) {
     var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     var body = JSON.parse(raw);
     if (!verifySecret_(body.secret)) {
-      return jsonOut_({ ok: false, error: 'Unauthorized: رمز الحماية غير صحيح' });
+      return jsonOut_({ ok: false, code: 'UNAUTHORIZED', error: 'رمز الحماية غير صحيح' });
     }
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (body.action === 'pull') {
-      var existing = readStoredState_(ss);
-      return jsonOut_({ ok: true, action: 'pull', hasState: !!existing, state: existing, serverTime: new Date().toISOString() });
+    var existing = readStoredState_(ss);
+    var storedHash = getStoredPinHash_(existing);
+
+    if (body.action === 'status') {
+      return jsonOut_({ ok: true, action: 'status', hasState: !!existing, hasPin: !!storedHash, serverTime: new Date().toISOString() });
     }
+
+    // التحقق من PIN Hash قبل القراءة أو الكتابة
+    var incomingPinHash = body.pinHash || getStoredPinHash_(body.state);
+    var auth = verifyPinHashAccess_(existing, incomingPinHash, body.prevPinHash || '');
+    if (!auth.ok) {
+      return jsonOut_({ ok: false, code: auth.code, error: auth.error, hasPin: !!storedHash });
+    }
+
+    if (body.action === 'pull') {
+      return jsonOut_({
+        ok: true,
+        action: 'pull',
+        hasState: !!existing,
+        hasPin: !!storedHash,
+        state: existing,
+        serverTime: new Date().toISOString()
+      });
+    }
+
     if (!body.state || typeof body.state !== 'object') {
       return jsonOut_({ ok: false, error: 'بيانات المزامنة غير صالحة' });
     }
+    if (storedHash && !isValidSha256Hex_(getStoredPinHash_(body.state))) {
+      return jsonOut_({ ok: false, code: 'PIN_REQUIRED', error: 'لا يجوز مسح بصمة الرقم السري (PIN Hash) من السحابة.' });
+    }
+
     writeStoredState_(ss, body.state);
     if (Array.isArray(body.monthlyReportRows) && body.monthlyReportRows.length) {
       updateMonthlyReportSheet_(ss, body.monthlyReportRows, body.activeMonth || '');
