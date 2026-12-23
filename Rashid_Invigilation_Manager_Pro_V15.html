@@ -4277,7 +4277,10 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
   document.body.classList.remove('v15-locked');
   $('v15PinOverlay').hidden=true;
   toast('🔓 تم فتح التطبيق بنجاح');
-  if(navigator.onLine&&loadCloudCreds().provider!=='none'&&loadCloudCreds().autoSync)v15CloudPull(true);
+  if(navigator.onLine&&loadCloudCreds().provider!=='none'&&loadCloudCreds().autoSync){
+   const hadRemote=await v15CloudPull(true);
+   if(hadRemote==='empty')await v15CloudPush(true);
+  }
  }
  // Wire PIN overlay controls (mouse, touch & keyboard)
  if($('v15PinInput')){
@@ -4350,9 +4353,20 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
  function loadCloudCreds(){
   try{
    const raw=JSON.parse(localStorage.getItem(V15_CLOUD_CREDS_KEY)||'null');
-   if(raw&&raw.provider&&raw.provider!=='none'){
+   if(raw&&raw.provider==='gist'&&String(raw.gistId||'').trim()&&String(raw.gistToken||'').trim()){
     return {
-     provider:raw.provider,
+     provider:'gist',
+     gistId:String(raw.gistId||'').trim(),
+     gistToken:String(raw.gistToken||'').trim(),
+     sheetsUrl:String(raw.sheetsUrl||'').trim(),
+     sheetsSecret:String(raw.sheetsSecret||'').trim(),
+     autoSync:raw.autoSync!==false,
+     lastSyncAt:Number(raw.lastSyncAt)||0
+    };
+   }
+   if(raw&&raw.provider==='sheets'&&String(raw.sheetsUrl||'').trim()){
+    return {
+     provider:'sheets',
      gistId:String(raw.gistId||'').trim(),
      gistToken:String(raw.gistToken||'').trim(),
      sheetsUrl:String(raw.sheetsUrl||'').trim(),
@@ -4468,8 +4482,8 @@ $('saveAllPng').onclick=()=>rashidRunExport(true);
     putStore(true);renderAll(true);updateV5Badges();updateLedgerUiBadges();
    }
    creds.lastSyncAt=Date.now();saveCloudCreds(creds);refreshCloudStatusIndicator();
-   if(!silent)toast('✓ تم سحب ودمج أحدث البيانات من السحابة بنجاح!');
-   return true;
+   if(!silent)toast(remote?'✓ تم سحب ودمج أحدث البيانات من السحابة بنجاح!':'✓ السحابة متصلة وجاهزة (لا توجد بيانات سابقة بعد).');
+   return remote?true:'empty';
   }catch(err){
    setCloudStatusPill('error','⚠ تعذر المزامنة');
    if(!silent)toast('⚠ '+err.message);
